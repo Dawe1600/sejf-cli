@@ -27,7 +27,7 @@ moj-sejf/                  # repozytorium Git (potrzebne tylko dla --changed)
     └── Daily Notes/       # RRRR-MM-DD.md
 ```
 
-W szablonie działają `{{date}}`, `{{date:YYYY-MM-DD}}` i `{{title}}`. Nazwy folderów są wpisane w kod. Układ pochodzi z szablonu [obsidian-ai-starter](https://github.com/Dawe1600/obsidian-ai-starter).
+W szablonie działają `{{date}}`, `{{date:YYYY-MM-DD}}` i `{{title}}`. Nazwy folderów są wpisane w kod. Układ pochodzi z szablonu [sejfmate](https://github.com/Dawe1600/sejfmate).
 
 ## Budowanie
 
