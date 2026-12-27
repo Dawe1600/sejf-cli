@@ -1,0 +1,42 @@
+/// Notes changed lately, according to Git.
+namespace sejf.changes
+
+@derive(Eq, Show)
+pub struct Error { pub message: str }
+
+/// Vault paths, in lower case, of the files with uncommitted changes and of those committed in the
+/// last 24 hours. Obsidian Git commits by itself, so uncommitted changes alone would miss fresh edits.
+pub fn recent(root: str) -> Set<str> needs { std.sys.Process } fails { Error } {
+    let out: Set<str> = Set.new()
+    // Git names files from the top of the repository.
+    let prefix = git(root, ["rev-parse", "--show-prefix"])?.trim()
+    let status = git(root, ["status", "--porcelain", "-z", "-uall", "--", "."])?.split("\0")
+    let i: u64 = 0
+    while i < status.len() {
+        let entry = status[i].clone()
+        i += 1
+        if entry.len() < 4 { continue }
+        let state = entry[0..2]
+        // The old name of a moved file comes as an entry of its own.
+        if state.contains("R") || state.contains("C") { i += 1 }
+        if !state.contains("D") { add(mut out, prefix, entry[3..]) }
+    }
+    let log = git(root, ["log", "--since=24.hours", "--diff-filter=d", "--name-only", "--format=", "-z", "--", "."])?
+    for entry in log.split("\0") { add(mut out, prefix, entry.trim()) }
+    out
+}
+
+priv fn add(mut out: Set<str>, prefix: str, path: str) {
+    if !path.starts_with(prefix) || !sejf.vault.is_markdown(path) { return }
+    let _ = out.insert(std.text.lower(path[prefix.len()..]))
+}
+
+priv fn git(root: str, args: Vec<str>) -> str needs { std.sys.Process } fails { Error } {
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, root)
+    for a in args { std.sys.arg(mut cmd, a) }
+    try { std.sys.Process.run(cmd)?.stdout.clone() } catch {
+        std.sys.IoError { kind, .. } => fail Error { message: "nie udało się uruchomić Gita: ${std.sys.IoKind.message(kind)}" },
+        std.sys.Nonzero { output } => fail Error { message: "Git zgłosił błąd: ${output.stderr.trim()}" },
+    }
+}

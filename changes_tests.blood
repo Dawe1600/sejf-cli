@@ -1,0 +1,33 @@
+namespace sejf.changes
+
+priv fn sh(dir: str, args: Vec<str>) needs { std.sys.Process } fails { Error } { let _ = git(dir, args)? }
+
+test "changed notes include Polish names, moves and fresh commits" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sejf")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let top = tmp.path().clone()
+        let root = "$top/sejf"
+        std.sys.Fs.make_dir_all(root)?
+        sh(top, ["init", "-q"])?
+        sh(top, ["config", "user.email", "test@example.com"])?
+        sh(top, ["config", "user.name", "test"])?
+        sh(top, ["config", "commit.gpgsign", "false"])?
+        std.sys.write_text("$root/Zażółć.md", "a")?
+        std.sys.write_text("$root/Usunięta.md", "długa treść, inna niż reszta")?
+        std.sys.write_text("$top/README.md", "poza sejfem")?
+        sh(top, ["add", "."])?
+        sh(top, ["commit", "-qm", "x"])?
+        std.sys.Fs.remove("$root/Usunięta.md")?
+        std.sys.write_text("$root/Nowa gęś.md", "b")?
+        std.sys.write_text("$root/Stara.md", "treść do przeniesienia")?
+        sh(top, ["add", "."])?
+        sh(top, ["commit", "-qm", "y"])?
+        sh(top, ["mv", "sejf/Stara.md", "sejf/Przeniesiona.md"])?
+        std.sys.write_text("$root/Ostatnia.md", "c")?
+        let got = recent(root)?
+        assert got.contains("przeniesiona.md") && got.contains("ostatnia.md")
+        assert got.contains("zażółć.md") && got.contains("nowa gęś.md")
+        assert !got.contains("readme.md")
+    }
+}
