@@ -1,0 +1,128 @@
+/// The files of the vault and how wikilinks find them.
+namespace sejf.vault
+
+pub struct File {
+    /// Path inside the vault, with `/`.
+    pub path: str
+    /// A Markdown file that is checked, so not one left out by an exception for every rule.
+    pub is_note: bool
+}
+
+pub struct Vault {
+    pub root: str
+    /// Sorted by path.
+    pub files: Vec<File>
+    priv by_path: Map<str, u64>
+    priv by_name: Map<str, Vec<u64>>
+}
+
+priv const SYSTEM_DIRS: Vec<str> = [".obsidian", ".trash", ".git"]
+
+pub fn is_markdown(path: str) -> bool { std.text.ascii_lower_str(path).ends_with(".md") }
+
+pub fn without_extension(path: str) -> str {
+    if is_markdown(path) { path[0..path.len() - 3].clone() } else { path.clone() }
+}
+
+/// The part after the last `/`.
+pub fn name_of(path: str) -> str {
+    let at = std.text.rfind(path, "/") catch { NotFound {} => return path.clone() }
+    path[at + 1..].clone()
+}
+
+pub fn open(root: str, exceptions: sejf.exceptions.Exceptions) -> Vault needs { std.sys.Fs } fails { std.sys.IoError } {
+    let paths: Vec<str> = []
+    walk(root, "", mut paths)?
+    let vault = Vault { root: root.clone(), files: [], by_path: Map.new(), by_name: Map.new() }
+    for path in paths {
+        let index = vault.files.len()
+        let lower = std.text.lower(path)
+        vault.by_path.insert(without_extension(lower), index)
+        vault.by_path.insert(lower.clone(), index)
+        let full_name = name_of(lower)
+        let name = without_extension(full_name)
+        let same = vault.by_name.lookup(name) ?? []
+        same.push(index)
+        vault.by_name.insert(name, same)
+        vault.files.push(File { path: path.clone(), is_note: is_markdown(path) && !exceptions.skips_file(path) })
+    }
+    vault
+}
+
+priv fn walk(root: str, dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(if dir.is_empty() { root.clone() } else { "$root/$dir" })? {
+        if SYSTEM_DIRS.contains(entry.name) { continue }
+        let path = if dir.is_empty() { entry.name.clone() } else { "$dir/${entry.name}" }
+        match entry.kind {
+            .Dir => walk(root, path, mut out)?,
+            .File => out.push(path),
+            // A linked file counts, a linked folder is not entered. A broken link is no file.
+            .Symlink => if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$root/$path"))).ok() is .Some(stat) && stat.kind is .File {
+                out.push(path)
+            },
+            .Other => {},
+        }
+    }
+}
+
+/// The files a wikilink target can mean; empty for a dead link.
+pub fn Vault.resolve(v: Vault, target: str) -> Vec<u64> {
+    let wanted = without_extension(std.text.lower(target.replace("\\", "/").trim()))
+    if v.by_path.lookup(wanted) is .Some(index) { return [index] }
+    v.by_name.lookup(name_of(wanted)) ?? []
+}
+
+/// The path of the most similar name, for a dead link.
+pub fn Vault.suggest(v: Vault, target: str) -> Option<str> {
+    let wanted = comparable(target.replace("\\", "/"))
+    let limit = std.num.max(1, wanted.len() / 5)
+    let best: Option<u64> = .None
+    let best_distance = limit + 1
+    let kind = attachment_kind(target)
+    for i in 0..v.files.len() {
+        if attachment_kind(v.files[i].path) != kind { continue }
+        let distance = distance_up_to(wanted, comparable(v.files[i].path), best_distance)
+        if distance < best_distance {
+            best_distance = distance
+            best = .Some(i)
+        }
+    }
+    let .Some(index) = best else { return .None }
+    .Some(without_extension(v.files[index].path))
+}
+
+/// The extension in lower case, or nothing for a note: a recording is no stand-in for a summary.
+priv fn attachment_kind(path: str) -> str {
+    let name = std.text.lower(name_of(path))
+    let at = std.text.rfind(name, ".") catch { NotFound {} => return "" }
+    let kind = name[at + 1..].clone()
+    if kind == "md" || kind.len() < 2 || kind.len() > 4 || kind.contains(" ") { "" } else { kind }
+}
+
+priv fn comparable(path: str) -> Vec<std.text.Char> {
+    let name = without_extension(std.text.lower(name_of(path)))
+    let out: Vec<std.text.Char> = []
+    for c in name.replace("-", " ").replace("_", " ").chars() { out.push(c) }
+    out
+}
+
+/// Edit distance, or `limit` when it is at least that.
+priv fn distance_up_to(a: Vec<std.text.Char>, b: Vec<std.text.Char>, limit: u64) -> u64 {
+    let gap = if a.len() > b.len() { a.len() - b.len() } else { b.len() - a.len() }
+    if gap >= limit { return limit }
+    let row: Vec<u64> = []
+    for j in 0..=b.len() { row.push(j) }
+    for i in 0..a.len() {
+        let diagonal = row[0]
+        row[0] = i + 1
+        let least = row[0]
+        for j in 0..b.len() {
+            let replaced = diagonal + (if a[i] == b[j] { 0 } else { 1 })
+            diagonal = row[j + 1]
+            row[j + 1] = std.num.min(replaced, std.num.min(row[j], diagonal) + 1)
+            least = std.num.min(least, row[j + 1])
+        }
+        if least >= limit { return limit }
+    }
+    std.num.min(row[b.len()], limit)
+}
