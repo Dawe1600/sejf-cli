@@ -1,0 +1,11 @@
+namespace sejf
+
+test "arguments" {
+    let o = parse(["lint", "--files", "a.md", "b.md", "--json", "--ignore", "x/*"])?
+    assert o.files == ["a.md", "b.md"] && o.json && o.ignore == ["x/*"]
+    assert parse([])?.command == .Help
+    let bad: Vec<Vec<str>> = [["cos"], ["lint", "--write"], ["lint", "--path"], ["dzis", "--json"], ["lint", "--fix", "--json"]]
+    for wrong in bad {
+        assert (try parse(wrong)).is_err()
+    }
+}

@@ -1,0 +1,204 @@
+/// `sejf`: checks the Obsidian vault and starts daily notes.
+namespace sejf
+
+pub const USAGE: str = """
+sejf: porządek w sejfie Obsidian
+
+Użycie:
+  sejf lint [opcje]    sprawdza notatki
+  sejf dzis            tworzy dzisiejszą notatkę z szablonu
+
+Opcje lint:
+  --changed            tylko notatki zmienione od ostatniego commita lub w ostatnich 24 h
+  --files PLIK...      tylko wskazane notatki
+  --ignore WZORZEC     pomija notatki o pasującej ścieżce (można powtórzyć)
+  --json               wynik w JSON
+  --fix                pokazuje, jak zamieni pauzy na łączniki; niczego nie zapisuje
+  --fix --write        zapisuje te zamiany
+
+Wspólne:
+  --path KATALOG       katalog sejfu (domyślnie szukany od bieżącego folderu w górę)
+
+Stałe wyjątki: .agents/sejf-wyjatki.txt, w linii nazwa reguły i wzorzec ścieżki.
+Kod wyjścia: 0 bez uwag, 1 są uwagi, 2 błąd.
+"""
+
+@derive(Copy, Eq, Show)
+pub enum Command { Lint, Today, Help }
+
+@derive(Eq, Show)
+pub struct Options {
+    pub command: Command
+    pub path: Option<str> = .None
+    pub files: Vec<str> = []
+    pub ignore: Vec<str> = []
+    pub changed: bool = false
+    pub json: bool = false
+    pub fix: bool = false
+    pub write: bool = false
+}
+
+/// Why the program stops, in Polish and ready to show.
+@derive(Eq, Show)
+pub struct Error { pub message: str }
+
+pub fn parse(args: Vec<str>) -> Options fails { Error } {
+    if args.is_empty() || args.contains("--help") || args.contains("-h") { return Options { command: .Help } }
+    let command: Command = match args[0] {
+        "lint" => .Lint,
+        "dzis" | "dziś" => .Today,
+        other => fail Error { message: "nieznana komenda '$other', zobacz: sejf --help" },
+    }
+    let o = Options { command }
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i].clone()
+        i += 1
+        if flag == "--path" { o.path = .Some(value(args, i, flag)?); i += 1; continue }
+        if o.command == .Today { fail Error { message: "komenda dzis nie zna opcji '$flag'" } }
+        match flag {
+            "--changed" => o.changed = true,
+            "--json" => o.json = true,
+            "--fix" => o.fix = true,
+            "--write" => o.write = true,
+            "--ignore" => { o.ignore.push(value(args, i, flag)?); i += 1 },
+            "--files" => {
+                o.files.push(value(args, i, flag)?)
+                i += 1
+                while i < args.len() && !args[i].starts_with("--") { o.files.push(args[i].clone()); i += 1 }
+            },
+            _ => fail Error { message: "nieznana opcja '$flag', zobacz: sejf --help" },
+        }
+    }
+    if o.write && !o.fix { fail Error { message: "--write działa tylko razem z --fix" } }
+    if o.fix && o.json { fail Error { message: "--fix i --json nie działają razem" } }
+    o
+}
+
+priv fn value(args: Vec<str>, at: u64, flag: str) -> str fails { Error } {
+    if at >= args.len() || args[at].starts_with("--") { fail Error { message: "opcja '$flag' wymaga wartości" } }
+    args[at].clone()
+}
+
+priv fn file_error(e: std.sys.IoError) -> Error { Error { message: "${std.sys.IoKind.message(e.kind)}: ${e.path}" } }
+
+/// The vault folder: the one given, or the nearest `sejf` beside an `.agents` going up from here.
+priv fn find_root(given: Option<str>) -> str needs { std.sys.Fs } fails { Error } {
+    if given is .Some(path) {
+        return try { std.sys.Fs.list(path)?; slashed(std.sys.Fs.resolve(path)?) } catch { e => fail file_error(e) }
+    }
+    let dir = try { slashed(std.sys.Fs.resolve(".")?) } catch { e => fail file_error(e) }
+    loop {
+        if (std.sys.Fs.exists("$dir/sejf") ?? false) && (std.sys.Fs.exists("$dir/.agents") ?? false) { return "$dir/sejf" }
+        dir = std.path.parent(dir) catch {
+            NotFound {} => fail Error { message: "nie widzę tu sejfu, podaj --path KATALOG" },
+        }
+    }
+}
+
+priv fn slashed(path: str) -> str { path.replace("\\", "/") }
+
+priv fn base_of(root: str) -> str { std.path.parent(root) ?? "." }
+
+priv fn load_exceptions(base: str, ignored: Vec<str>) -> sejf.exceptions.Exceptions needs { std.sys.Fs } fails { Error } {
+    let path = "$base/.agents/sejf-wyjatki.txt"
+    try {
+        let text = if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" }
+        sejf.exceptions.parse(text, ignored)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail file_error(std.sys.io(kind, path)),
+        std.Malformed { .. } => fail Error { message: "$path nie jest w UTF-8" },
+        sejf.exceptions.Bad { message } => fail Error { message: "$path, $message" },
+    }
+}
+
+priv fn pick_scope(o: Options, root: str) -> sejf.audit.Scope needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    if !o.changed && o.files.is_empty() { return .All }
+    let paths: Set<str> = Set.new()
+    if o.changed {
+        paths = sejf.changes.recent(root) catch { sejf.changes.Error { message } => fail Error { message } }
+    }
+    for given in o.files {
+        // A path is taken from the current folder first, then from the vault.
+        let near = if std.sys.Fs.exists(given) ?? false { given.clone() } else { "$root/$given" }
+        let full = try { let _ = std.sys.Fs.stat(near)?; slashed(std.sys.Fs.resolve(near)?) } catch {
+            _ => fail Error { message: "nie ma pliku: $given" },
+        }
+        if !full.starts_with("$root/") || !sejf.vault.is_markdown(full) { fail Error { message: "to nie jest notatka z sejfu: $given" } }
+        let _ = paths.insert(std.text.lower(full[root.len() + 1..]))
+    }
+    .Only(paths)
+}
+
+priv fn today() -> std.time.Date needs { std.sys.Clock } fails { Error } {
+    let now = std.time.Timestamp { ns: std.time.wall_ns() }
+    try { std.time.local(now)?.date } catch { e => fail file_error(e) }
+}
+
+/// Runs the program; answers the text to print and the exit code.
+pub fn execute(o: Options) -> (str, u8) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Error } {
+    if o.command == .Help { return (USAGE, 0) }
+    let root = find_root(o.path)?
+    if o.command == .Today {
+        let note = try { sejf.journal.ensure(root, today()?)? } catch {
+            std.sys.IoError { kind, path } => fail file_error(std.sys.io(kind, path)),
+            std.Malformed { .. } => fail Error { message: "szablon notatki dziennej nie jest w UTF-8" },
+            Error { message } => fail Error { message },
+        }
+        return (if note.is_new { "Utworzono: $root/${note.path}\n" } else { "Już istnieje: $root/${note.path}\n" }, 0)
+    }
+    let base = base_of(root)
+    let exceptions = load_exceptions(base, o.ignore)?
+    let scope = pick_scope(o, root)?
+    let vault = try { sejf.vault.open(root, exceptions)? } catch { e => fail file_error(e) }
+    if o.fix { return repair(o, vault, exceptions, scope)? }
+    let result = sejf.audit.run(vault, exceptions, scope)
+    // Naming files asks about those files only.
+    if o.files.is_empty() {
+        let more = try { sejf.audit.surroundings(base, root, today()?)? } catch {
+            std.sys.IoError { kind, path } => fail file_error(std.sys.io(kind, path)),
+            Error { message } => fail Error { message },
+        }
+        for issue in more { result.issues.push(issue.clone()) }
+    }
+    let code: u8 = if result.issues.is_empty() { 0 } else { 1 }
+    (if o.json { sejf.report.as_json(root, result) } else { sejf.report.as_text(root, result) }, code)
+}
+
+priv fn repair(o: Options, vault: sejf.vault.Vault, exceptions: sejf.exceptions.Exceptions, scope: sejf.audit.Scope) -> (str, u8) needs { std.sys.Fs } fails { Error } {
+    let out = ""
+    let changed: u64 = 0
+    for file in vault.files {
+        if !file.is_note || !scope.has(file.path) || exceptions.skips("forbidden_dash", file.path) { continue }
+        let full = "${vault.root}/${file.path}"
+        try {
+            let text = std.sys.Fs.read_text(full)?
+            let edits = sejf.repair.plan(text)
+            if edits.is_empty() { continue }
+            changed += edits.len()
+            for edit in edits { out.push("${file.path}:${edit.line}\n  - ${edit.before.trim()}\n  + ${edit.after.trim()}\n") }
+            if o.write { std.sys.write_text(full, sejf.repair.apply(text, edits))? }
+        } catch {
+            std.sys.IoError { kind, .. } => fail file_error(std.sys.io(kind, full)),
+            std.Malformed { .. } => fail Error { message: "plik nie jest w UTF-8: $full" },
+        }
+    }
+    if changed == 0 { out.push("Nie ma pauz do zamiany.\n") }
+    else if o.write { out.push("\nZapisano, zmienione linie: $changed\n") }
+    else { out.push("\nLinie do zmiany: $changed. Zapis: ta sama komenda z --write\n") }
+    (out, 0)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let answer = try { execute(parse(std.os.args())?)? } catch {
+            Error { message } => {
+                std.sys.Stdio.eprintln("Błąd: $message")
+                return 2
+            },
+        }
+        // A closed pipe, as with `sejf lint | head`, is no failure.
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(answer.0) catch { std.sys.IoError { .. } => return 2 }
+        answer.1
+    }
+}
