@@ -10,6 +10,25 @@ sejf dzis                # dzisiejsza notatka
 sejf --help
 ```
 
+## Układ folderów
+
+Program idzie od bieżącego folderu w górę, aż znajdzie obok siebie `sejf/` i `.agents/`. Inny katalog sejfu wskazuje `--path`.
+
+```
+moj-sejf/                  # repozytorium Git (potrzebne tylko dla --changed)
+├── .agents/
+│   ├── MEMORY.md          # opcjonalny, limit 40 KB
+│   └── sejf-wyjatki.txt   # opcjonalny
+└── sejf/
+    ├── Pulpit.md          # inne notatki nie mogą do niego linkować
+    ├── Projekty/          # tu notatki muszą mieć tag
+    ├── Baza Wiedzy/       # tu też
+    │   └── Szablony/Szablon Notatki Dziennej.md
+    └── Daily Notes/       # RRRR-MM-DD.md
+```
+
+W szablonie działają `{{date}}`, `{{date:YYYY-MM-DD}}` i `{{title}}`. Nazwy folderów są wpisane w kod. Układ pochodzi z szablonu [obsidian-ai-starter](https://github.com/Dawe1600/obsidian-ai-starter).
+
 ## Budowanie
 
 Potrzebny jest Blood 0.0.25 i Clang 16+.
@@ -36,3 +55,7 @@ Nazwy reguł są w `rules.blood` i w wyniku `--json`.
 - Link z błędnym folderem przechodzi, jeśli notatka o tej nazwie istnieje gdzie indziej.
 - Numery kont są sprawdzane tylko w polskim formacie.
 - `--fix` nie rusza pauz w linkach, adresach i kodzie ani na początku linii.
+
+## Licencja
+
+[MIT](LICENSE)
