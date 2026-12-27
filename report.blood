@@ -1,0 +1,38 @@
+/// The audit result as text and as JSON.
+namespace sejf.report
+
+@derive(std.Json)
+priv struct Payload {
+    vault: str
+    scanned_notes: u64
+    issue_count: u64
+    issues: Vec<sejf.audit.Issue>
+}
+
+pub fn as_json(root: str, result: sejf.audit.Result) -> str {
+    let payload = Payload {
+        vault: root.clone(), scanned_notes: result.scanned, issue_count: result.issues.len(), issues: result.issues.clone(),
+    }
+    let out = std.bytes.Bytes.new()
+    std.json.encode_pretty_into(payload, std.json.PrettyOptions {}, mut out)
+    out.push_str("\n")
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn as_text(root: str, result: sejf.audit.Result) -> str {
+    let out = "Sejf: $root\nSprawdzone notatki: ${result.scanned}\n"
+    for rule in sejf.rules.all() {
+        let count: u64 = 0
+        for issue in result.issues { if issue.rule == rule.name { count += 1 } }
+        if count == 0 { continue }
+        out.push("\n${rule.title} ($count)\n")
+        for issue in result.issues {
+            if issue.rule != rule.name { continue }
+            let place = if issue.line is .Some(line) { "${issue.file}:$line" } else { issue.file.clone() }
+            out.push("  $place  ${issue.detail}\n")
+            if issue.suggestion is .Some(path) { out.push("    może: [[$path]]\n") }
+        }
+    }
+    out.push(if result.issues.is_empty() { "\nBez uwag.\n" } else { "\nRazem uwag: ${result.issues.len()}\n" })
+    out
+}
