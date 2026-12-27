@@ -1,0 +1,25 @@
+/// Turns long dashes in notes into hyphens.
+namespace sejf.repair
+
+pub struct Edit { pub line: u64, pub before: str, pub after: str }
+
+/// The edits to `text`; line endings and everything outside prose stay as they are.
+pub fn plan(text: str) -> Vec<Edit> {
+    let out: Vec<Edit> = []
+    for line in sejf.scan.lines(text) {
+        if line.place != .Prose || !sejf.scan.has_dash(line.text) { continue }
+        let after = sejf.scan.fix_dashes(line.text)
+        if after != line.text { out.push(Edit { line: line.number, before: line.text.clone(), after }) }
+    }
+    out
+}
+
+pub fn apply(text: str, edits: Vec<Edit>) -> str {
+    let raw = text.split("\n")
+    for edit in edits {
+        let at = edit.line - 1
+        let ending = if raw[at].ends_with("\r") { "\r" } else { "" }
+        raw[at] = "${edit.after}$ending"
+    }
+    std.text.join(raw, "\n")
+}

@@ -1,0 +1,8 @@
+namespace sejf.repair
+
+test "only the edited lines change, line endings included" {
+    let text = "a \u{2014} b\r\n```\nx \u{2014} y\n```\nkoniec"
+    let edits = plan(text)
+    assert edits.len() == 1 && edits[0].line == 1
+    assert apply(text, edits) == "a - b\r\n```\nx \u{2014} y\n```\nkoniec"
+}
