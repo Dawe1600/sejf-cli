@@ -1,0 +1,249 @@
+/// Reads Markdown line by line: code blocks, wikilinks, tags and dashes.
+namespace sejf.scan
+
+/// What a line belongs to.
+@derive(Copy, Eq, Show)
+pub enum Place {
+    Prose
+    /// A line opening or closing a code block.
+    Fence
+    Code
+    Mermaid
+}
+
+pub struct Line {
+    /// Counted from 1.
+    pub number: u64
+    pub text: str
+    pub place: Place
+}
+
+pub fn lines(text: str) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let place: Place = .Prose
+    let number: u64 = 0
+    for line in text.lines() {
+        number += 1
+        let head = std.text.trim_start(line)
+        if head.starts_with("```") || head.starts_with("~~~") {
+            out.push(Line { number, text: line.clone(), place: .Fence })
+            place = if place != .Prose { .Prose } else if opens_mermaid(head) { .Mermaid } else { .Code }
+            continue
+        }
+        out.push(Line { number, text: line.clone(), place })
+    }
+    out
+}
+
+priv fn opens_mermaid(head: str) -> bool {
+    let lower = std.text.ascii_lower_str(head)
+    lower.starts_with("```mermaid") && (lower.len() == 10 || !is_word(lower.byte(10)))
+}
+
+pub fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// An ASCII letter, digit or `_`.
+pub fn is_word(b: u8) -> bool {
+    is_digit(b) || b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+pub fn is_space(b: u8) -> bool { b == ' ' || b == '\t' }
+
+/// First position of `b` in `s` at or after `from`.
+pub fn seek(s: str, b: u8, from: u64) -> Option<u64> {
+    for i in from..s.len() {
+        if s.byte(i) == b { return .Some(i) }
+    }
+    .None
+}
+
+/// End of the inline code that starts at `at`, or `.None` when it is a lone backtick.
+pub fn code_end(s: str, at: u64) -> Option<u64> {
+    if s.byte(at) != '`' { return .None }
+    if seek(s, '`', at + 1) is .Some(end) && end > at + 1 { return .Some(end + 1) }
+    .None
+}
+
+pub fn without_inline_code(s: str) -> str {
+    if !s.contains("`") { return s.clone() }
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if code_end(s, i) is .Some(end) {
+            out.push(s[from..i])
+            i = end
+            from = end
+        } else {
+            i += 1
+        }
+    }
+    out.push(s[from..])
+    out
+}
+
+/// Targets of the wikilinks in a line without inline code; aliases and anchors are dropped.
+pub fn wikilinks(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        if s.byte(i) == '[' && s.byte(i + 1) == '[' {
+            if link_at(s, i) is .Some((target_end, end)) {
+                // In a table the alias bar is written `\|`.
+                let target = std.text.trim_matches(s[i + 2..target_end].trim(), "\\").trim()
+                if !target.is_empty() { out.push(target) }
+                i = end
+                continue
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Where the target and the whole link opened at `at` end.
+priv fn link_at(s: str, at: u64) -> Option<(u64, u64)> {
+    let target_end = run_end(s, at + 2, "]|#")
+    if target_end == at + 2 { return .None }
+    let i = target_end
+    if i < s.len() && s.byte(i) == '#' {
+        let end = run_end(s, i + 1, "]|")
+        if end == i + 1 { return .None }
+        i = end
+    }
+    if i < s.len() && s.byte(i) == '|' {
+        let end = run_end(s, i + 1, "]")
+        if end == i + 1 { return .None }
+        i = end
+    }
+    if i + 1 < s.len() && s.byte(i) == ']' && s.byte(i + 1) == ']' { .Some((target_end, i + 2)) } else { .None }
+}
+
+/// The first position at or after `from` holding one of the bytes in `stops`.
+priv fn run_end(s: str, from: u64, stops: str) -> u64 {
+    for i in from..s.len() {
+        if seek(stops, s.byte(i), 0) is .Some(_) { return i }
+    }
+    s.len()
+}
+
+priv const POLISH: str = "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ"
+
+/// Whether a line without inline code holds a `#tag`.
+pub fn has_tag(s: str) -> bool {
+    if is_heading(s) { return false }
+    for i in 0..s.len() {
+        if s.byte(i) != '#' || (i > 0 && !is_space(s.byte(i - 1))) { continue }
+        let end = i + 1
+        while end < s.len() {
+            let b = s.byte(end)
+            if is_word(b) || b == '-' || b == '/' { end += 1; continue }
+            // Every Polish letter takes two bytes.
+            if b >= 0xC3 && b <= 0xC5 && POLISH.contains(s[end..end + 2]) { end += 2; continue }
+            break
+        }
+        if end == i + 1 { continue }
+        if end == s.len() || is_space(s.byte(end)) || seek(".,;:!?", s.byte(end), 0) is .Some(_) { return true }
+    }
+    false
+}
+
+priv fn is_heading(s: str) -> bool {
+    let head = std.text.trim_start(s)
+    let n: u64 = 0
+    while n < head.len() && head.byte(n) == '#' { n += 1 }
+    n >= 1 && n <= 6 && n < head.len() && is_space(head.byte(n))
+}
+
+/// Whether the YAML front matter sets a non-empty `tags`.
+pub fn has_yaml_tags(text: str) -> bool {
+    if !text.starts_with("---") { return false }
+    let all = text.lines()
+    if all[0].trim() != "---" { return false }
+    let close: u64 = 1
+    while close < all.len() && all[close].trim() != "---" { close += 1 }
+    if close == all.len() { return false }
+    for i in 1..close {
+        let .Some(colon) = seek(all[i], ':', 0) else { continue }
+        if std.text.ascii_lower_str(all[i][0..colon].trim()) != "tags" { continue }
+        let value = all[i][colon + 1..].trim()
+        if !value.is_empty() && value != "[]" { return true }
+        for j in i + 1..close {
+            let item = all[j].trim()
+            if item.starts_with("- ") { return true }
+            if !item.is_empty() && !is_space(all[j].byte(0)) { break }
+        }
+    }
+    false
+}
+
+/// Edge labels of a Mermaid line that hold a bracket outside quotes.
+pub fn bad_labels(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while seek(s, '|', i) is .Some(open) {
+        let .Some(close) = seek(s, '|', open + 1) else { break }
+        if close == open + 1 { i = close; continue }
+        let label = s[open + 1..close].trim()
+        let quoted = label.starts_with("\"") && label.ends_with("\"")
+        if (label.contains("(") || label.contains(")")) && !quoted { out.push(label) }
+        i = close + 1
+    }
+    out
+}
+
+pub const EM_DASH: str = "\u{2014}"
+pub const EN_DASH: str = "\u{2013}"
+
+pub fn has_dash(s: str) -> bool { s.contains(EM_DASH) || s.contains(EN_DASH) }
+
+/// `s` with long dashes turned into hyphens. Leaves alone inline code, link targets and addresses,
+/// and a dash opening the line, which as a hyphen would start a list.
+pub fn fix_dashes(s: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if protected_end(s, i) is .Some(end) { i = end; continue }
+        if s.byte(i) == 0xE2 && i + 3 <= s.len() && has_dash(s[i..i + 3]) {
+            if !opens_line(s[0..i]) {
+                out.push(s[from..i])
+                out.push("-")
+                from = i + 3
+            }
+            i += 3
+            continue
+        }
+        i += 1
+        while i < s.len() && !s.is_char_boundary(i) { i += 1 }
+    }
+    out.push(s[from..])
+    out
+}
+
+priv fn protected_end(s: str, at: u64) -> Option<u64> {
+    let b = s.byte(at)
+    if b == '`' { return code_end(s, at) }
+    let rest: view str = s[at..]
+    let close = if rest.starts_with("[[") { "]]" } else if rest.starts_with("](") { ")" } else { "" }
+    if !close.is_empty() {
+        let end = rest.find(close) catch { NotFound {} => return .None }
+        return .Some(at + end + close.len())
+    }
+    if rest.starts_with("http://") || rest.starts_with("https://") { return .Some(run_end(s, at, " \t)>|")) }
+    .None
+}
+
+/// Whether only quote and list marks stand before the dash.
+priv fn opens_line(before: str) -> bool {
+    let numbered = false
+    for i in 0..before.len() {
+        let b = before.byte(i)
+        if b == '.' || b == ')' { numbered = true; continue }
+        if is_digit(b) || seek(" \t>*+-", b, 0) is .Some(_) { continue }
+        return false
+    }
+    let digits = false
+    for i in 0..before.len() { if is_digit(before.byte(i)) { digits = true } }
+    !digits || (numbered && before.ends_with(" "))
+}

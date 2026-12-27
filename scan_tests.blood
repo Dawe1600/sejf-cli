@@ -1,0 +1,39 @@
+namespace sejf.scan
+
+test "wikilinks drop aliases and anchors, and survive table bars" {
+    assert wikilinks("[[A/B|nazwa]] i [[C#Sekcja]] oraz [[D#x|y]]") == ["A/B", "C", "D"]
+    assert wikilinks("| [[Notatka\\|alias]] |") == ["Notatka"]
+    assert wikilinks("[[]] [[a#]] [[nie domknięty] [x]").is_empty()
+}
+
+test "links in code are not links" {
+    assert without_inline_code("a `[[x]]` b") == "a  b"
+    assert without_inline_code("lone ` tick") == "lone ` tick"
+    let all = lines("a\n```\n[[x]]\n```\nb")
+    assert [l.place for l in all] == [.Prose, .Fence, .Code, .Fence, .Prose]
+}
+
+test "tags" {
+    assert has_tag("tekst #praca/it, dalej") && has_tag("#żółw")
+    assert !has_tag("# Nagłówek #tag") && !has_tag("a#b") && !has_tag("#") && !has_tag("#a(b)")
+    assert has_yaml_tags("---\ntags: [a]\n---\n") && has_yaml_tags("---\ntags:\n  - a\n---\n")
+    assert !has_yaml_tags("---\ntags: []\n---\n") && !has_yaml_tags("---\ntags: a\n") && !has_yaml_tags("tags: a")
+}
+
+test "mermaid labels with a bracket need quotes" {
+    let all = lines("```mermaid\nA -->|tak (1)| B\nA -->|\"tak (2)\"| B\n```")
+    assert all[1].place == .Mermaid
+    assert bad_labels(all[1].text) == ["tak (1)"]
+    assert bad_labels(all[2].text).is_empty()
+}
+
+test "dashes are fixed only where the text allows it" {
+    assert fix_dashes("Ala \u{2014} kot, str. 2\u{2013}3") == "Ala - kot, str. 2-3"
+    assert fix_dashes("2\u{2013}3 osoby") == "2-3 osoby"
+    for kept in [
+        "`a \u{2014} b`", "[[Plik \u{2013} x]]", "[t](a\u{2013}b.md)", "https://x.pl/a\u{2013}b",
+        "\u{2014} Cześć", "> \u{2014} Cześć", "1. \u{2014} Cześć",
+    ] {
+        assert fix_dashes(kept) == kept
+    }
+}
