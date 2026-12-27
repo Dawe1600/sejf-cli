@@ -45,3 +45,23 @@ test "a dead link gets the nearest name" {
         assert vault.suggest("Zupełnie coś innego") == .None
     }
 }
+
+test "the memory file may be as large as the limit" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/b/.agents")?
+        std.sys.Fs.make_dir_all("/b/sejf")?
+        let today = std.time.civil_from_days(0)
+        std.sys.Fs.write("/b/$MEMORY_FILE", Vec.filled(9_216, 'x'))?
+        assert surroundings("/b", "/b/sejf", today)?.is_empty()
+        std.sys.Fs.write("/b/$MEMORY_FILE", Vec.filled(9_217, 'x'))?
+        let issues = surroundings("/b", "/b/sejf", today)?
+        assert issues.len() == 1 && issues[0].rule == "memory_too_large"
+        assert issues[0].detail == "9.0 KB, limit 9 KB"
+    }
+}
+
+test "sizes have one decimal place" {
+    assert kilobytes(9_728) == "9.5"
+    assert kilobytes(9_472) == "9.2"
+    assert kilobytes(10_239) == "10.0"
+}

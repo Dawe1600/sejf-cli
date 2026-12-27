@@ -17,7 +17,7 @@ Program idzie od bieżącego folderu w górę, aż znajdzie obok siebie `sejf/` 
 ```
 moj-sejf/                  # repozytorium Git (potrzebne tylko dla --changed)
 ├── .agents/
-│   ├── MEMORY.md          # opcjonalny, limit 40 KB
+│   ├── MEMORY.md          # opcjonalny, limit 9 KB
 │   └── sejf-wyjatki.txt   # opcjonalny
 └── sejf/
     ├── Pulpit.md          # inne notatki nie mogą do niego linkować
