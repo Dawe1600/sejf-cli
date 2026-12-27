@@ -1,0 +1,18 @@
+namespace sejf.exceptions
+
+test "patterns" {
+    assert matches("nauka/*", "nauka/a/b.md") && matches("*/x?.md", "a/xó.md") && matches("*", "")
+    assert !matches("nauka/*", "inne/nauka/b.md") && !matches("a?c", "ac")
+    assert matches("*ab", "aab")
+}
+
+test "a file of exceptions" {
+    let e = parse("# komentarz\n\norphan_note  Nauka/*\n* Kosz/*\n", ["Tmp/*"])?
+    assert e.skips("orphan_note", "nauka/A.md") && !e.skips("dead_link", "Nauka/A.md")
+    assert e.skips_file("Kosz/a.md") && e.skips_file("tmp/a.md") && !e.skips_file("Nauka/A.md")
+}
+
+test "a mistake names its line" {
+    let message = try { let _ = parse("\nliterowka X/*", [])?; "" } catch { Bad { message } => message }
+    assert message == "linia 2: nieznana reguła 'literowka'"
+}

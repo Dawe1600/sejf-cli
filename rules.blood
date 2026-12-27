@@ -1,0 +1,22 @@
+/// Names of the rules and their headings in the report, in report order.
+namespace sejf.rules
+
+pub struct Rule { pub name: str, pub title: str }
+
+pub fn all() -> Vec<Rule> {
+    [
+        Rule { name: "sensitive_data", title: "Dane wrażliwe (PESEL, numer konta)" }
+        Rule { name: "pulpit_backlink", title: "Linki zwrotne do Pulpitu" }
+        Rule { name: "dead_link", title: "Martwe wikilinki" }
+        Rule { name: "orphan_note", title: "Osierocone notatki" }
+        Rule { name: "missing_tag", title: "Brak tagu w Projektach lub Bazie Wiedzy" }
+        Rule { name: "empty_file", title: "Puste notatki" }
+        Rule { name: "mermaid_label", title: "Mermaid: nawias w etykiecie bez cudzysłowu" }
+        Rule { name: "forbidden_dash", title: "Pauzy i półpauzy" }
+        Rule { name: "missing_daily", title: "Brak dzisiejszej notatki" }
+        Rule { name: "memory_too_large", title: "Za duży plik pamięci" }
+        Rule { name: "read_error", title: "Błędy odczytu" }
+    ]
+}
+
+pub fn is_known(name: str) -> bool { all().any { r => r.name == name } }
