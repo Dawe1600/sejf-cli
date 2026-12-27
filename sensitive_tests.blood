@@ -1,0 +1,18 @@
+namespace sejf.sensitive
+
+// Made-up numbers with valid check digits.
+priv const PESEL: str = "44051401359"
+priv const ACCOUNT: str = "61109010140000071219812874"
+
+test "numbers are found and masked" {
+    assert find("PESEL: $PESEL.") == ["PESEL ***59"]
+    assert find("PL$ACCOUNT") == ["numer konta ***2874"]
+    assert find("konto 61 1090 1014 0000 0712 1981 2874, dalej") == ["numer konta ***2874"]
+    assert find("PL61-1090-1014-0000-0712-1981-2874") == ["numer konta ***2874"]
+}
+
+test "other numbers are left alone" {
+    for text in ["44051401358", "x$PESEL", "0.$PESEL", "1$PESEL", "61109010140000071219812875", "tel. 123 456 789", "61 10 90 10 14 00 00 07 12 19 81 28 74"] {
+        assert find(text).is_empty()
+    }
+}

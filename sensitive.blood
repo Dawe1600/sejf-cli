@@ -1,0 +1,77 @@
+/// Finds Polish personal and bank account numbers by their check digits.
+namespace sejf.sensitive
+
+/// Masked descriptions of the numbers found in a line.
+pub fn find(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if !sejf.scan.is_digit(s.byte(i)) || !starts_number(s, i) { i += 1; continue }
+        if account_at(s, i) is .Some(end) {
+            out.push("numer konta ***${s[end - 4..end]}")
+            i = end
+            continue
+        }
+        let end = i
+        while end < s.len() && sejf.scan.is_digit(s.byte(end)) { end += 1 }
+        if end - i == 11 && ends_number(s, end) && is_pesel(s[i..end]) { out.push("PESEL ***${s[end - 2..end]}") }
+        i = end
+    }
+    out
+}
+
+priv fn starts_number(s: str, at: u64) -> bool {
+    if at == 0 { return true }
+    let before = s.byte(at - 1)
+    // The fraction of a decimal number.
+    if (before == '.' || before == ',') && at > 1 && sejf.scan.is_digit(s.byte(at - 2)) { return false }
+    if !sejf.scan.is_word(before) { return true }
+    at >= 2 && std.text.eq_ignore_ascii_case(s[at - 2..at], "pl") && (at == 2 || !sejf.scan.is_word(s.byte(at - 3)))
+}
+
+priv fn ends_number(s: str, end: u64) -> bool { end == s.len() || !sejf.scan.is_word(s.byte(end)) }
+
+priv fn digit(s: str, at: u64) -> u64 { (s.byte(at) - '0').to_u64() }
+
+pub fn is_pesel(s: str) -> bool {
+    if s.len() != 11 { return false }
+    let weights: Vec<u64> = [1, 3, 7, 9, 1, 3, 7, 9, 1, 3]
+    let sum: u64 = 0
+    for i in 0..10 { sum += weights[i] * digit(s, i) }
+    if (10 - sum % 10) % 10 != digit(s, 10) { return false }
+    let month = digit(s, 2) * 10 + digit(s, 3)
+    let day = digit(s, 4) * 10 + digit(s, 5)
+    // The month also carries the century, in steps of 20.
+    month % 20 >= 1 && month % 20 <= 12 && day >= 1 && day <= 31
+}
+
+/// End of the account number at `at`: 26 digits together or in the usual groups (2 and six times 4).
+priv fn account_at(s: str, at: u64) -> Option<u64> {
+    let digits = ""
+    let i = at
+    let separator: u8 = 0
+    while i < s.len() && digits.len() < 26 {
+        let b = s.byte(i)
+        if sejf.scan.is_digit(b) {
+            // Once grouped, a separator is due before every group.
+            if separator != 0 && digits.len() % 4 == 2 && sejf.scan.is_digit(s.byte(i - 1)) { return .None }
+            digits.push(s[i..i + 1])
+        } else {
+            if (b != ' ' && b != '-') || digits.len() % 4 != 2 { return .None }
+            if separator == 0 && digits.len() != 2 { return .None }
+            if separator != 0 && separator != b { return .None }
+            separator = b
+        }
+        i += 1
+    }
+    if digits.len() == 26 && ends_number(s, i) && is_account(digits) { .Some(i) } else { .None }
+}
+
+/// The IBAN check for Poland: the digits, then `PL` as 2521, then the two check digits.
+pub fn is_account(digits: str) -> bool {
+    if digits.len() != 26 { return false }
+    let moved = "${digits[2..]}2521${digits[0..2]}"
+    let rest: u64 = 0
+    for i in 0..moved.len() { rest = (rest * 10 + digit(moved, i)) % 97 }
+    rest == 1
+}
