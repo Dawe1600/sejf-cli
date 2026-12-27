@@ -1,0 +1,147 @@
+/// Checks the vault against the rules.
+namespace sejf.audit
+
+@derive(std.Json)
+pub struct Issue {
+    pub rule: str
+    pub file: str
+    pub detail: str
+    @std.Json(omit_empty)
+    pub line: Option<u64> = .None
+    /// The most similar existing note, for a dead link.
+    @std.Json(omit_empty)
+    pub suggestion: Option<str> = .None
+}
+
+pub struct Result {
+    pub scanned: u64
+    pub issues: Vec<Issue>
+}
+
+/// Which notes to report on: all of them, or paths inside the vault in lower case.
+pub enum Scope { All, Only { paths: Set<str> } }
+
+pub fn Scope.has(s: Scope, path: str) -> bool {
+    match s {
+        .All => true,
+        .Only { paths } => paths.contains(std.text.lower(path)),
+    }
+}
+
+priv const MEMORY_FILE: str = ".agents/MEMORY.md"
+priv const MEMORY_LIMIT: u64 = 40_960
+
+/// Every note is read even for a narrow scope, because links from the others decide what is orphaned.
+pub fn run(vault: sejf.vault.Vault, exceptions: sejf.exceptions.Exceptions, scope: Scope) -> Result needs { std.sys.Fs } {
+    let issues: Vec<Issue> = []
+    let scanned: u64 = 0
+    let linked: Vec<bool> = Vec.filled(vault.files.len(), false)
+    for i in 0..vault.files.len() {
+        if !vault.files[i].is_note { continue }
+        let path = vault.files[i].path.clone()
+        let wanted = scope.has(path)
+        if wanted { scanned += 1 }
+        let text = try { std.sys.Fs.read_text("${vault.root}/$path")? } catch {
+            std.sys.IoError { kind, .. } => {
+                if wanted { issues.push(Issue { rule: "read_error", file: path, detail: std.sys.IoKind.message(kind) }) }
+                continue
+            },
+            std.Malformed { .. } => {
+                if wanted { issues.push(Issue { rule: "read_error", file: path, detail: "plik nie jest w UTF-8" }) }
+                continue
+            },
+        }
+        if text.trim().is_empty() {
+            if wanted { issues.push(Issue { rule: "empty_file", file: path, detail: "pusty plik" }) }
+            continue
+        }
+        let lines = sejf.scan.lines(text)
+        follow_links(vault, i, lines, wanted, mut linked, mut issues)
+        if wanted { check_text(path, text, lines, mut issues) }
+    }
+    for i in 0..vault.files.len() {
+        let file = vault.files[i]
+        if !file.is_note || linked[i] || std.text.lower(file.path) == "pulpit.md" || !scope.has(file.path) { continue }
+        // Unreadable and empty notes are reported once, under their own rule.
+        issues.push(Issue { rule: "orphan_note", file: file.path.clone(), detail: "brak powiązań" })
+    }
+    issues.retain { issue => !exceptions.skips(issue.rule, issue.file) }
+    Result { scanned, issues }
+}
+
+priv fn follow_links(vault: sejf.vault.Vault, from: u64, lines: Vec<sejf.scan.Line>, wanted: bool, mut linked: Vec<bool>, mut issues: Vec<Issue>) {
+    let path = vault.files[from].path.clone()
+    let is_desktop = std.text.lower(sejf.vault.name_of(path)) == "pulpit.md"
+    for line in lines {
+        if line.place != .Prose || !line.text.contains("[[") { continue }
+        for target in sejf.scan.wikilinks(sejf.scan.without_inline_code(line.text)) {
+            if wanted && !is_desktop && is_desktop_link(target) {
+                issues.push(Issue { rule: "pulpit_backlink", file: path.clone(), detail: "[[$target]]", line: .Some(line.number) })
+            }
+            let found = vault.resolve(target)
+            if found.is_empty() && wanted {
+                issues.push(Issue {
+                    rule: "dead_link", file: path.clone(), detail: "[[$target]]", line: .Some(line.number), suggestion: vault.suggest(target)
+                })
+            }
+            for to in found {
+                if !vault.files[to].is_note { continue }
+                linked[from] = true
+                linked[to] = true
+            }
+        }
+    }
+}
+
+priv fn is_desktop_link(target: str) -> bool {
+    let path = sejf.vault.without_extension(std.text.lower(target.replace("\\", "/")))
+    path == "pulpit" || path == "sejf/pulpit"
+}
+
+priv fn check_text(path: str, text: str, lines: Vec<sejf.scan.Line>, mut issues: Vec<Issue>) {
+    let tagged = !needs_tag(path) || sejf.scan.has_yaml_tags(text)
+    let dashes: Vec<str> = []
+    for line in lines {
+        for number in sejf.sensitive.find(line.text) {
+            issues.push(Issue { rule: "sensitive_data", file: path.clone(), detail: number.clone(), line: .Some(line.number) })
+        }
+        if line.place == .Mermaid {
+            for label in sejf.scan.bad_labels(line.text) {
+                issues.push(Issue { rule: "mermaid_label", file: path.clone(), detail: "|$label|", line: .Some(line.number) })
+            }
+        }
+        if line.place != .Prose { continue }
+        let plain = sejf.scan.without_inline_code(line.text)
+        if !tagged && sejf.scan.has_tag(plain) { tagged = true }
+        if sejf.scan.has_dash(plain) { dashes.push("${line.number}") }
+    }
+    if !tagged { issues.push(Issue { rule: "missing_tag", file: path.clone(), detail: "brak #tagu i tags w YAML" }) }
+    if !dashes.is_empty() {
+        issues.push(Issue { rule: "forbidden_dash", file: path.clone(), detail: "linie: ${std.text.join(dashes, ", ")}" })
+    }
+}
+
+/// Notes anywhere under a folder named Projekty or Baza Wiedzy need a tag.
+priv fn needs_tag(path: str) -> bool {
+    let parts = std.text.lower(path).split("/")
+    for i in 0..parts.len() - 1 {
+        if parts[i] == "projekty" || parts[i] == "baza wiedzy" { return true }
+    }
+    false
+}
+
+/// The checks that do not concern single notes; `base` is the folder that holds the vault.
+pub fn surroundings(base: str, root: str, today: std.time.Date) -> Vec<Issue> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let issues: Vec<Issue> = []
+    let daily = "${sejf.journal.DIR}/${std.time.format_date(today)}.md"
+    if std.sys.Fs.exists("$root/${sejf.journal.DIR}")? && !std.sys.Fs.exists("$root/$daily")? {
+        issues.push(Issue { rule: "missing_daily", file: daily, detail: "utwórz przez: sejf dzis" })
+    }
+    if std.sys.Fs.exists("$base/$MEMORY_FILE")? {
+        let size = std.sys.Fs.stat("$base/$MEMORY_FILE")?.len
+        if size > MEMORY_LIMIT {
+            issues.push(Issue { rule: "memory_too_large", file: MEMORY_FILE, detail: "${size / 1024} KB, limit ${MEMORY_LIMIT / 1024} KB" })
+        }
+    }
+    issues
+}

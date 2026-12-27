@@ -1,0 +1,47 @@
+namespace sejf.audit
+
+priv fn found(files: Vec<(str, str)>, scope: Scope) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, sejf.exceptions.Bad } {
+    for file in files {
+        std.sys.Fs.make_dir_all(std.path.parent("/s/${file.0}") ?? "/s")?
+        std.sys.write_text("/s/${file.0}", file.1)?
+    }
+    let none = sejf.exceptions.parse("", [])?
+    let result = run(sejf.vault.open("/s", none)?, none, scope)
+    [if i.line is .Some(n) { "${i.rule} ${i.file}:$n" } else { "${i.rule} ${i.file}" } for i in result.issues]
+}
+
+test "each rule reports its note and line" {
+    provide { std.sys.MemFs } {
+        let got = found([
+            ("Pulpit.md", "[[Projekty/A]]"),
+            ("Projekty/A.md", "x\n[[Pulpit]]\n[[Brak]]\nz \u{2014} y"),
+            ("Projekty/B.md", "[[obraz.png]] #tag"),
+            ("obraz.png", ""),
+            ("Pusta.md", " \n"),
+        ], .All)?
+        got.sort()
+        assert got == [
+            "dead_link Projekty/A.md:3", "empty_file Pusta.md", "forbidden_dash Projekty/A.md", "missing_tag Projekty/A.md",
+            "orphan_note Projekty/B.md", "orphan_note Pusta.md", "pulpit_backlink Projekty/A.md:2",
+        ]
+    }
+}
+
+test "a narrow scope still sees links from other notes" {
+    provide { std.sys.MemFs } {
+        let only: Set<str> = Set.new()
+        let _ = only.insert("ż.md")
+        assert found([("Ż.md", "tekst"), ("Inna.md", "[[ż]] [[brak]]")], .Only(only))?.is_empty()
+    }
+}
+
+test "a dead link gets the nearest name" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s/Praca")?
+        std.sys.write_text("/s/Praca/Firma-Testowa.md", "x")?
+        let vault = sejf.vault.open("/s", sejf.exceptions.parse("", [])?)?
+        assert vault.suggest("Praca/Firma Testowa") == .Some("Praca/Firma-Testowa")
+        assert vault.suggest("Praca/Firma-Testowa.m4a") == .None
+        assert vault.suggest("Zupełnie coś innego") == .None
+    }
+}
