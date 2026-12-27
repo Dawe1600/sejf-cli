@@ -1,0 +1,14 @@
+namespace sejf.journal
+
+test "the note comes from the template and is never overwritten" {
+    provide { std.sys.MemFs } {
+        let day = std.time.date(2026, 12, 27)?
+        std.sys.Fs.make_dir_all("/s/Baza Wiedzy/Szablony")?
+        std.sys.write_text("/s/$TEMPLATE", "# {{date:YYYY-MM-DD}}\n#daily")?
+        assert ensure("/s", day)?.is_new
+        assert std.sys.Fs.read_text("/s/Daily Notes/2026-12-27.md")? == "# 2026-12-27\n#daily"
+        std.sys.write_text("/s/Daily Notes/2026-12-27.md", "moje")?
+        assert !ensure("/s", day)?.is_new
+        assert std.sys.Fs.read_text("/s/Daily Notes/2026-12-27.md")? == "moje"
+    }
+}

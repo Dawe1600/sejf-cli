@@ -1,0 +1,31 @@
+/// The daily note, made from the template in the vault.
+namespace sejf.journal
+
+pub const DIR: str = "Daily Notes"
+pub const TEMPLATE: str = "Baza Wiedzy/Szablony/Szablon Notatki Dziennej.md"
+
+pub fn render(template: str, day: std.time.Date) -> str {
+    let date = std.time.format_date(day)
+    template.replace("{{date:YYYY-MM-DD}}", date).replace("{{date}}", date).replace("{{title}}", date)
+}
+
+pub struct Note {
+    /// Path inside the vault.
+    pub path: str
+    /// Whether it was made just now.
+    pub is_new: bool
+}
+
+/// Makes the note for `day`; one that already exists is left alone.
+pub fn ensure(root: str, day: std.time.Date) -> Note needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = "$DIR/${std.time.format_date(day)}.md"
+    if std.sys.Fs.exists("$root/$path")? { return Note { path, is_new: false } }
+    let text = render(std.sys.Fs.read_text("$root/$TEMPLATE")?, day)
+    std.sys.Fs.make_dir_all("$root/$DIR")?
+    // Refuses a note that a sync has put there in the meantime.
+    let fd = std.sys.Fs.open("$root/$path", .CreateNew)?
+    let written = try std.sys.Fs.write_all(fd, text)
+    std.sys.Fs.close(move fd)?
+    written?
+    Note { path, is_new: true }
+}
