@@ -1,0 +1,62 @@
+name: windows
+
+# Builds sejf.exe. A pushed tag v* also publishes it as a release.
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.25"
+  BLOOD_SHA256: "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914"
+  BLOOD_CPU: x86-64
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1" -Version $env:BLOOD_VERSION -ExpectedSha256 $env:BLOOD_SHA256 -NoPathUpdate
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File $env:GITHUB_PATH -Append
+      - run: blood --version
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - run: blood build sejf.main -o build/sejf.exe
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          .\build\sejf.exe --help
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $hash = (Get-FileHash build\sejf.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  sejf.exe" | Out-File build\SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sejf-windows-x86_64
+          path: |
+            build/sejf.exe
+            build/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: sejf-windows-x86_64
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" sejf.exe SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
